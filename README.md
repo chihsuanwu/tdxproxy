@@ -181,9 +181,9 @@ For a complete example, see [examples/conditional_request](examples/conditional_
 
 ### Methods
 
-- `Get(url string, params map[string]string, headers map[string]string) (*http.Response, error)` - Send GET request
-- `SetBaseURL(url string)` - Set custom base URL path
-- `SetHost(url string)` - Set custom host URL
+- `Get(path string, params map[string]string, headers map[string]string) (*http.Response, error)` - Send GET request
+- `SetBaseURL(basePath string)` - Set custom base URL path
+- `SetHost(host string)` - Set custom host URL
 - `SetTimeout(timeout time.Duration)` - Set request timeout
 
 ### Constants
