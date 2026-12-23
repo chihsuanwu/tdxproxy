@@ -31,7 +31,6 @@ go.work
 .DS_Store
 
 # Output files
-response.json
 *.json.tmp
 
 # Build artifacts

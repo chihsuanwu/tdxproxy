@@ -1,213 +1,52 @@
-# TDX Proxy
+# tdxproxy
 
-A Go client library for Taiwan TDX (Transport Data eXchange) platform API.
+TransTaiwan's Go client for the [TDX platform](https://tdx.transportdata.tw/). The TransTaiwan services that read TDX send their requests through it.
 
-[![Go Version](https://img.shields.io/github/go-mod/go-version/chihsuanwu/tdxproxy)](https://github.com/chihsuanwu/tdxproxy)
-[![Test](https://github.com/chihsuanwu/tdxproxy/actions/workflows/test.yml/badge.svg)](https://github.com/chihsuanwu/tdxproxy/actions/workflows/test.yml)
+The repository is public, but the API is shaped by what those services need: any minor version may break it, and unused parts are removed. For general use, pin a version or fork.
 
-## Features
+## Usage
 
-- Simple and intuitive API for accessing TDX platform
-- Support for both authenticated and non-authenticated requests
-- Automatic token refresh and retry mechanism
-- Rate limiting handling with automatic retry
-- Automatic conditional requests with Last-Modified/If-Modified-Since headers
-- Structured logging support
-
-## Installation
-
-```bash
-go get github.com/chihsuanwu/tdxproxy
-```
-
-## Quick Start
-
-### No Authentication (20 requests per day)
+`Get` returns the full content every time:
 
 ```go
-package main
+proxy := tdxproxy.NewProxy(appID, appKey)
 
-import (
-	"io"
-	"log"
-
-	"github.com/chihsuanwu/tdxproxy"
-)
-
-func main() {
-	// Create a proxy without authentication
-	proxy := tdxproxy.NewNoAuthProxy(nil)
-
-	// Make a request
-	resp, err := proxy.Get("v2/Bus/Alert/City/Taichung", nil, nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
-	log.Println(string(body))
-}
+response, err := proxy.Get(ctx, "v2/Rail/THSR/DailyTimetable/TrainDates", nil, nil)
 ```
 
-### With Authentication (Unlimited requests)
+`GetIfChanged` is for polling. It answers 304 when nothing changed since the content the caller last confirmed:
 
 ```go
-package main
-
-import (
-	"io"
-	"log"
-
-	"github.com/chihsuanwu/tdxproxy"
-)
-
-func main() {
-	// Create a proxy with app credentials
-	proxy := tdxproxy.NewProxy("your-app-id", "your-app-key", nil)
-
-	// Make a request
-	resp, err := proxy.Get("v2/Bus/Alert/City/Taichung", nil, nil)
-	if err != nil {
-		log.Fatal(err)
-	}
-	defer resp.Body.Close()
-
-	body, _ := io.ReadAll(resp.Body)
-	log.Println(string(body))
-}
-```
-
-### Using Credential File
-
-Create a JSON file with your credentials:
-
-```json
-{
-  "app_id": "your-app-id",
-  "app_key": "your-app-key"
-}
-```
-
-Then load it:
-
-```go
-proxy, err := tdxproxy.NewProxyFromCredentialFile("credentials.json", nil)
+response, confirm, err := proxy.GetIfChanged(ctx, "v2/Rail/Metro/LiveBoard/KRTC", map[string]string{"$format": "JSON"})
 if err != nil {
-    log.Fatal(err)
+	return err
 }
-```
+defer response.Body.Close()
 
-Or use environment variable:
-
-```bash
-export TDX_CREDENTIALS_FILE=/path/to/credentials.json
-```
-
-```go
-proxy, err := tdxproxy.NewProxyFromCredentialFile("", nil)
+if response.StatusCode == http.StatusNotModified {
+	return nil
+}
+body, err := io.ReadAll(response.Body)
 if err != nil {
-    log.Fatal(err)
+	return err
 }
-```
-
-## Advanced Usage
-
-### Custom Configuration
-
-```go
-import (
-    "log/slog"
-    "time"
-)
-
-// Create custom logger
-logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-
-// Create proxy with custom settings
-proxy := tdxproxy.NewProxy("app-id", "app-key", logger)
-proxy.SetTimeout(30 * time.Second)
-proxy.SetHost("https://custom-host.example.com")
-proxy.SetBaseURL("/api/v3/")
-```
-
-### Conditional Requests
-
-The library automatically handles HTTP conditional requests using `Last-Modified` and `If-Modified-Since` headers. When the TDX server includes a `Last-Modified` header in the response, the library stores it and automatically sends it as `If-Modified-Since` in subsequent requests to the same URL. If the data hasn't changed, the server responds with `304 Not Modified`, saving bandwidth and improving performance.
-
-```go
-package main
-
-import (
-    "fmt"
-    "io"
-    "log"
-
-    "github.com/chihsuanwu/tdxproxy"
-)
-
-func main() {
-    proxy := tdxproxy.NewProxy("your-app-id", "your-app-key", nil)
-
-    // First request - receives data and stores Last-Modified header
-    resp1, err := proxy.Get("v2/Bus/Alert/City/Taichung", nil, nil)
-    if err != nil {
-        log.Fatal(err)
-    }
-    fmt.Printf("First request status: %d\n", resp1.StatusCode) // 200 OK
-    body1, _ := io.ReadAll(resp1.Body)
-    resp1.Body.Close()
-
-    // Second request to same endpoint - automatically sends If-Modified-Since
-    // If data unchanged, server returns 304 Not Modified with empty body
-    resp2, err := proxy.Get("v2/Bus/Alert/City/Taichung", nil, nil)
-    if err != nil {
-        log.Fatal(err)
-    }
-    fmt.Printf("Second request status: %d\n", resp2.StatusCode) // 304 Not Modified
-    resp2.Body.Close()
+if err := store(ctx, body); err != nil {
+	return err // not confirmed: the next poll gets the full content again
 }
+confirm()
 ```
 
-For a complete example, see [examples/conditional_request](examples/conditional_request/main.go).
+The path is relative to `/api/basic/`; `SetBasePath` changes that prefix, before the first request. A consumer that wants a fake in its tests depends on the `Proxy` interface.
 
-## API Documentation
+## What it handles
 
-### Main Functions
+- **Token**: fetched on first use, renewed a minute before it expires or when TDX answers 401. Concurrent requests share one renewal.
+- **Rate limit**: a 429 waits one second and retries. A request makes at most three attempts in total, 401 and 429 together.
+- **Conditional requests**: `confirm` keeps the `Last-Modified` of that URL in memory, and `GetIfChanged` sends it as `If-Modified-Since` the next time. The most recently used 512 URLs are kept. `Get` is conditional only when the caller passes `If-Modified-Since` itself.
+- **Cancellation**: `ctx` stops the request, the wait between attempts and the wait for another request's token renewal. Each HTTP request also has a 10-second timeout, reading the body included, so read the body before slow work such as a database write.
 
-- `NewProxy(appID, appKey string, logger *slog.Logger) *TDXProxy` - Create authenticated proxy
-- `NewNoAuthProxy(logger *slog.Logger) *TDXProxy` - Create non-authenticated proxy
-- `NewProxyFromCredentialFile(fileName string, logger *slog.Logger) (*TDXProxy, error)` - Create proxy from credential file
-
-### Methods
-
-- `Get(url string, params map[string]string, headers map[string]string) (*http.Response, error)` - Send GET request
-- `SetBaseURL(url string)` - Set custom base URL path
-- `SetHost(url string)` - Set custom host URL
-- `SetTimeout(timeout time.Duration)` - Set request timeout
-
-### Constants
-
-- `DefaultHost` - Default TDX platform host URL
-
-## Error Handling
-
-The library automatically handles common scenarios:
-
-- **401 Unauthorized**: Automatically refreshes the authentication token and retries
-- **429 Too Many Requests**: Waits and retries (up to 3 attempts)
-- **Network errors**: Returns detailed error messages
-
-## Examples
-
-See the [examples](examples/) directory for complete working examples.
+Any status other than 200 and 304 is returned as an error.
 
 ## License
 
-This project is licensed under the MIT License — see the LICENSE file for details.
-
-## Resources
-
-- [TDX Platform Official Website](https://tdx.transportdata.tw/)
-- [TDX API Documentation](https://tdx.transportdata.tw/api-service/swagger)
-- [GoDoc](https://pkg.go.dev/github.com/chihsuanwu/tdxproxy)
+MIT, see [LICENSE](LICENSE).
